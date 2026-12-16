@@ -103,7 +103,7 @@ protocol.
 | `1189:8842` | 884x | ✅ Supported (same protocol as 8840) |
 | `1189:8850` | 884x | ✅ Supported (same protocol as 8840) |
 | `514c:8851` | 884x | ✅ Supported (same protocol as 8840) |
-| `1189:8890` | 8890 | 🧪 Supported, **not yet tested on hardware**: max 12 keys / 3 knobs, 5 keys per sequence, no delays, no LED control |
+| `1189:8890` | 8890 | 🧪 Configuration interface verified on macOS; uploads not yet verified on hardware. Max 12 keys / 3 knobs, 5 keys per sequence, no delays, experimental LED modes via CLI only |
 | `514c:8850` | 8850 (4×4) | ❌ Not supported (different protocol). The app says so. |
 
 The 884x and 8890 encodings are ported byte for byte from
@@ -237,6 +237,32 @@ to move it to another computer.
 | `open dist/mac-arm64/Mini Key.app` fails | Quote the path: `open "dist/mac-arm64/Mini Key.app"`. |
 
 ---
+
+### 8890 diagnostic CLI
+
+Use the CLI from the repository root to test a plain-letter binding or set a knob's volume controls without rebuilding Electron. `status` only lists the USB configuration interface. `bind` and `knob` print packets without sending them unless you pass `--write`.
+
+```bash
+npm run cli -- status
+npm run cli -- bind --layer 1 --key 1 --letter x
+npm run cli -- bind --layer 1 --key 1 --letter x --write
+```
+
+The last command overwrites only button ID 1 on layer 1. Select that layer on the pad and test the button in a text editor. To set knob 1 to volume down on left, volume up on right, and mute on press, send its three bindings in one USB session:
+
+```bash
+npm run cli -- knob --layer 1 --knob 1 --write
+```
+
+The CLI also supports experimental LED modes on `1189:8890`:
+
+```bash
+npm run cli -- led --mode 0 --write
+```
+
+[Reported modes on one 8890 variant](https://github.com/wimpysworld/WonKey/wiki/protocol) are `0` off, `1` reactive, and `2` color cycle. Other variants may behave differently. There is no confirmed command for selecting a fixed color. Omit `--write` to preview.
+
+The CLI and app send back-to-back transfers like the reference tool. You can add `--gap-ms 4` to compare with the older app timing. A successful transfer does not mean the pad applied the binding.
 
 ## Technical details
 
@@ -403,7 +429,9 @@ Example: backlight cyan on layer 1 → `03 FE B0 01 08 00 00 00 00 00 01 00 51`.
 
 ### 8890 protocol
 
-`1189:8890` boards use the same report ID and 64-byte padding but a different framing. Each binding is:
+On macOS, the `1189:8890` configuration interface may not appear in `node-hid`. Mini Key uses `libusb` to send 64-byte messages to interrupt OUT endpoint `0x02`, matching the reference tool. The other models still use `node-hid`.
+
+Each 8890 binding is:
 
 ```
 03 FE <layer> 01 01                        ; start binding
@@ -421,7 +449,7 @@ Example: backlight cyan on layer 1 → `03 FE B0 01 08 00 00 00 00 00 01 00 51`.
 | Mouse wheel | `03 <id> <tag> 00 00 00 <delta> <mods>` |
 | Mouse move/drag | `03 <id> <tag> <buttons> <dx> <dy> 00 <mods>` |
 
-The 8890 firmware has no per-binding delay, and Mini Key doesn't configure its LEDs. Example:
+The 8890 firmware has no per-binding delay. The Mini Key GUI does not configure its LEDs. Example:
 key 1, layer 1 → `Ctrl+A`:
 
 ```

@@ -1,6 +1,7 @@
 import HID from 'node-hid'
 import { FAMILY_VENDOR_IDS, REPORT_SIZE, protocolFor } from '../shared/protocol'
 import type { Protocol } from '../shared/types'
+import { findUsb8890, USB_8890, writeUsb8890Messages, type Usb8890 } from './usb8890'
 
 export type DeviceStatus =
   | { state: 'connected'; vendorId: number; productId: number; protocol: Protocol }
@@ -12,74 +13,73 @@ const isVendorPage = (d: HID.Device) => (d.usagePage ?? 0) >= 0xff00
 
 const hex = (n: number) => n.toString(16).padStart(4, '0')
 
-function findConfigInterface(): { iface?: HID.Device; status: DeviceStatus } {
-  const family = HID.devices().filter((d) => FAMILY_VENDOR_IDS.includes(d.vendorId))
-  if (family.length === 0) return { status: { state: 'missing' } }
+type Connected = Extract<DeviceStatus, { state: 'connected' }>
+type Transport = { path: string } | { usb: Usb8890 }
+type Detection = (Connected & { transport: Transport }) | Exclude<DeviceStatus, Connected>
 
-  // Prefer a device we know the protocol for.
+function findConfigInterface(): Detection {
+  if (process.platform === 'darwin') {
+    const usb = findUsb8890()
+    if (usb) return { state: 'connected', ...USB_8890, protocol: '8890', transport: { usb } }
+  }
+  const family = HID.devices().filter((d) => FAMILY_VENDOR_IDS.includes(d.vendorId))
+  if (family.length === 0) return { state: 'missing' }
+
   for (const d of family) {
     const protocol = protocolFor(d.vendorId, d.productId)
     if (!protocol) continue
     const iface = family.find((x) => x.vendorId === d.vendorId && x.productId === d.productId && isVendorPage(x))
-    if (!iface?.path) {
-      return {
-        status: {
-          state: 'unsupported',
-          vendorId: d.vendorId,
-          productId: d.productId,
-          message: `Found ${hex(d.vendorId)}:${hex(d.productId)} but not its configuration interface. Is it connected by USB cable?`
-        }
-      }
-    }
-    return { iface, status: { state: 'connected', vendorId: d.vendorId, productId: d.productId, protocol } }
+    if (!iface?.path) continue
+    return { state: 'connected', vendorId: d.vendorId, productId: d.productId, protocol, transport: { path: iface.path } }
   }
 
-  const d = family[0]
+  const known = family.find((d) => protocolFor(d.vendorId, d.productId))
+  const { vendorId, productId } = known ?? family[0]
+  const id = `${hex(vendorId)}:${hex(productId)}`
   return {
-    status: {
-      state: 'unsupported',
-      vendorId: d.vendorId,
-      productId: d.productId,
-      message: `Keyboard ${hex(d.vendorId)}:${hex(d.productId)} isn't supported yet.`
-    }
+    state: 'unsupported', vendorId, productId,
+    message: known
+      ? `Found ${id} but not its configuration interface. Is it connected by USB cable?`
+      : `Keyboard ${id} isn't supported yet.`
   }
 }
 
 export function deviceStatus(): DeviceStatus {
-  return findConfigInterface().status
-}
-
-/** Protocol of the connected keyboard, or an error explaining why we can't write to it. */
-export function connectedProtocol(): Protocol {
-  const { status } = findConfigInterface()
-  if (status.state === 'connected') return status.protocol
-  throw new Error(status.state === 'unsupported' ? status.message : 'Keyboard not connected. Plug it in with a USB cable.')
+  const result = findConfigInterface()
+  if (result.state !== 'connected') return result
+  const { state, vendorId, productId, protocol } = result
+  return { state, vendorId, productId, protocol }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/**
- * Writes 64-byte messages (each starting with report ID 0x03) to the device.
- * The HID descriptor declares 64 data bytes after the report ID, so each message is padded to 65.
- */
 export async function writeMessages(
-  messages: Uint8Array[],
+  encode: (protocol: Protocol) => Uint8Array[],
   onProgress?: (done: number, total: number) => void
 ): Promise<void> {
-  const { iface, status } = findConfigInterface()
-  if (!iface?.path) {
-    throw new Error(status.state === 'unsupported' ? status.message : 'Keyboard not connected. Plug it in with a USB cable.')
+  const device = findConfigInterface()
+  if (device.state !== 'connected') {
+    throw new Error(device.state === 'unsupported' ? device.message : 'Keyboard not connected. Plug it in with a USB cable.')
   }
-  const dev = await HID.HIDAsync.open(iface.path)
+  const messages = encode(device.protocol)
+  function reportProgress(index: number) {
+    if (index % 8 === 0 || index === messages.length - 1) onProgress?.(index + 1, messages.length)
+  }
+  if ('usb' in device.transport) {
+    await writeUsb8890Messages(device.transport.usb, messages, { onSent: (_packet, index) => reportProgress(index) })
+    return
+  }
+  const hid = await HID.HIDAsync.open(device.transport.path)
   try {
-    for (let i = 0; i < messages.length; i++) {
+    for (const [index, report] of messages.entries()) {
+      // HIDAPI needs a separate report-ID byte, so this path sends one extra byte.
       const buf = Buffer.alloc(REPORT_SIZE + 1)
-      Buffer.from(messages[i]).copy(buf)
-      await dev.write(buf)
+      buf.set(report)
+      await hid.write(buf)
       await sleep(4)
-      if (i % 8 === 0 || i === messages.length - 1) onProgress?.(i + 1, messages.length)
+      reportProgress(index)
     }
   } finally {
-    await dev.close()
+    await hid.close()
   }
 }

@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { connectedProtocol, deviceStatus, writeMessages } from './hid'
+import { deviceStatus, writeMessages } from './hid'
 import { encodeBinding, encodeLed, encodeProfile } from '../shared/protocol'
 import { CAPS, getLayout } from '../shared/layouts'
 import { normalizeProfile } from '../shared/profile'
@@ -92,18 +92,18 @@ function createWindow() {
 
   // Encoding happens here, after we know which chip (protocol) is plugged in.
   ipcMain.handle('device:upload', (_e, profile: Profile) =>
-    withDevice(() => writeMessages(encodeProfile(normalizeProfile(profile), connectedProtocol()), progress))
+    withDevice(() => writeMessages((protocol) => encodeProfile(normalizeProfile(profile), protocol), progress))
   )
 
   ipcMain.handle('device:uploadOne', (_e, layout: LayoutId, layer: number, target: Target, action: Action) =>
-    withDevice(() => writeMessages(encodeBinding(connectedProtocol(), getLayout(layout), layer, target, action)))
+    withDevice(() => writeMessages((protocol) => encodeBinding(protocol, getLayout(layout), layer, target, action)))
   )
 
   ipcMain.handle('device:led', (_e, layer: number, led: Led) =>
-    withDevice(() => {
-      if (!CAPS[connectedProtocol()].led) throw new Error("This keyboard's lights can't be configured.")
-      return writeMessages(encodeLed(layer, led))
-    })
+    withDevice(() => writeMessages((protocol) => {
+      if (!CAPS[protocol].led) throw new Error("This keyboard's lights can't be configured.")
+      return encodeLed(layer, led)
+    }))
   )
 
   ipcMain.handle('profile:load', async () => {

@@ -108,7 +108,7 @@ export default function App() {
     try {
       await window.miniKey.upload(profile)
       setDirty(false)
-      setToast({ kind: 'ok', text: 'Keyboard updated — all 3 layers written.' })
+      setToast({ kind: 'ok', text: 'Sent all 3 layers. Test your bindings on the keyboard.' })
     } catch (e) {
       fail(e)
     } finally {
